@@ -9,3 +9,19 @@ This project implements a multithreaded Recipe Discovery System featuring a Pyth
 
 # How to Run
 *(Instructions will be updated in Phase 1)*
+
+# Protocol Design
+
+### 1. Action Table
+| Option / Action | Request Format | Response Format |
+| :--- | :--- | :--- |
+| **Handshake** | `CLIENT_NAME:<name>\n` | `ACK\n` |
+| **1.1 Search by name** | `SEARCH_NAME:<query>\n` | List of up to 15 recipes (ID, name, thumbnail) or error |
+| **1.2 Filter by category** | `FILTER_CAT:<category>\n` | List of up to 15 recipes (ID, name, thumbnail) or error |
+| **1.3 Filter by area** | `FILTER_AREA:<area>\n` | List of up to 15 recipes (ID, name, thumbnail) or error |
+| **1.4 Filter by ingredient** | `FILTER_ING:<ingredient>\n` | List of up to 15 recipes (ID, name, thumbnail) or error |
+| **1.5 Random recipe** | `RANDOM\n` | Full recipe details (instructions, area, category, ingredients) |
+| **2.1 List categories** | `LIST_CATEGORIES\n` | Cached list of all categories |
+| **2.2 List areas** | `LIST_AREAS\n` | Cached list of all areas |
+| **2.3 List ingredients** | `LIST_INGREDIENTS\n` | Cached list of all ingredients |
+| **Quit** | `QUIT\n` | `BYE\n` (closes connection cleanly)[cite: 2] |
