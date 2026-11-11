@@ -30,6 +30,11 @@ This project implements a multithreaded Recipe Discovery System featuring a Pyth
 - **Format:** Plain text delimited by newline characters (`\n`), structured with command prefixes.
 - **Message Boundary Decision:** Because TCP is a continuous byte stream and recipe instructions contain internal line breaks, each command request and response payload will be explicitly framed or prefixed with a length indicator or transmitted cleanly until a delimiter sequence (`\n\n`) marks the end of a multi-line body, preventing fragmentation issues.
 
+### 3. Error Responses
+1. `ERR: UNKNOWN_OPTION` — Sent when a client inputs a menu choice that does not exist.
+2. `ERR: INVALID_ID` — Sent when a selected recipe ID cannot be resolved or is out of range.
+3. `ERR: API_TIMEOUT` — Sent when the upstream data source fails to respond in time.
+
 ### 4. Diagrams
 
 #### Two-Step Search Sequence Diagram (Option 1.1)
@@ -46,8 +51,4 @@ sequenceDiagram
     Server->>TheMealDB API: HTTP GET lookup by ID
     TheMealDB API--Y Server: Full recipe details
     Server--Y Client: Full ingredients, measures, & instructions
-
-### 3. Error Responses
-1. `ERR: UNKNOWN_OPTION` — Sent when a client inputs a menu choice that does not exist.
-2. `ERR: INVALID_ID` — Sent when a selected recipe ID cannot be resolved or is out of range.
-3. `ERR: API_TIMEOUT` — Sent when the upstream data source fails to respond in time.
+```
