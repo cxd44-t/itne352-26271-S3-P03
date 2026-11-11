@@ -45,10 +45,9 @@ sequenceDiagram
     participant TheMealDB API
     Client->>Server: SEARCH_NAME:chicken
     Server->>TheMealDB API: HTTP GET search query
-    TheMealDB API--Y Server: JSON list of recipes
-    Server--Y Client: List of max 15 recipes (ID, name, thumb)
+    TheMealDB API-->>Server: JSON list of recipes
+    Server-->>Client: List of max 15 recipes (ID, name, thumb)
     Client->>Server: GET_DETAILS:52772
     Server->>TheMealDB API: HTTP GET lookup by ID
-    TheMealDB API--Y Server: Full recipe details
-    Server--Y Client: Full ingredients, measures, & instructions
-```
+    TheMealDB API-->>Server: Full recipe details
+    Server-->>Client: Full ingredients, measures, & instructions
