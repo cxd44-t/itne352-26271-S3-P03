@@ -25,3 +25,12 @@ This project implements a multithreaded Recipe Discovery System featuring a Pyth
 | **2.2 List areas** | `LIST_AREAS\n` | Cached list of all areas |
 | **2.3 List ingredients** | `LIST_INGREDIENTS\n` | Cached list of all ingredients |
 | **Quit** | `QUIT\n` | `BYE\n` (closes connection cleanly)[cite: 2] |
+
+### 2. Message Format and Boundary Decision
+- **Format:** Plain text delimited by newline characters (`\n`), structured with command prefixes.
+- **Message Boundary Decision:** Because TCP is a continuous byte stream and recipe instructions contain internal line breaks, each command request and response payload will be explicitly framed or prefixed with a length indicator or transmitted cleanly until a delimiter sequence (`\n\n`) marks the end of a multi-line body, preventing fragmentation issues.
+
+### 3. Error Responses
+1. `ERR: UNKNOWN_OPTION` — Sent when a client inputs a menu choice that does not exist.
+2. `ERR: INVALID_ID` — Sent when a selected recipe ID cannot be resolved or is out of range.
+3. `ERR: API_TIMEOUT` — Sent when the upstream data source fails to respond in time.
