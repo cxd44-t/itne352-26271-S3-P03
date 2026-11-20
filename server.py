@@ -1,4 +1,4 @@
-"""Single-threaded TCP server for Phase 1 Recipe Discovery System."""
+"""Single-threaded TCP server for Recipe Discovery System."""
 
 import argparse
 import json
