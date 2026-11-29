@@ -1,16 +1,16 @@
 # Team
 - **Team Members:** Tamer Alhaj, Omar Alhanafi
-- **GitHub Usernames:** cxdr44-t, omarr-ahmed 
+- **GitHub Usernames:** cxdr44-t, omarr-ahmed
 
 # Overview
-This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client . The system answers recipe queries from TheMealDB and local reference storage using a hybrid pattern, with concurrency and thread synchronization locks introduced across phases .
+This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client. The system answers recipe queries from TheMealDB and local reference storage using a hybrid pattern, with concurrency, thread synchronization locks, thread-aware logging, and per-client JSON outputs introduced in Phase 2.
 
 # How to Run
-Run all components from a terminal (CMD, PowerShell, or bash) with command-line arguments rather than the VS Code Run button or double-clicking files. Never hard-code `localhost` in the final version .
+Run all components from a terminal (CMD, PowerShell, or bash) with command-line arguments rather than the VS Code Run button or double-clicking files. Never hard-code `localhost` in the final version.
 
 ### Requirements
-- Python 3 standard library (`argparse`, `json`, `logging`, `socket`, `sys`, `os`, `random`, `typing`) .
-- Sample data directory (`sample_data/`) containing `meals.json` and `reference.json` for Phase 1 testing.
+- Python 3 standard library (`argparse`, `json`, `logging`, `socket`, `sys`, `os`, `random`, `threading`, `typing`).
+- Sample data directory (`sample_data/`) containing `meals.json` and `reference.json` for Phases 1 and 2.
 
 ### Start the Server
 ```bash
@@ -19,7 +19,7 @@ python server.py --host 0.0.0.0 --port 12000 --data-dir sample_data
 
 ### Start the Client
 ```bash
-python client.py --host <server_IP> --port 12000 --name alice
+python client.py --host <server_IP> --port 12000 --name alice --group-id 01
 ```
 
 # Protocol Design
@@ -30,11 +30,11 @@ For options 1.1–1.4, the server first returns up to 15 matching items (ID, nam
 | Option / Action | Request Format | Response Format |
 |---|---|---|
 | Handshake | `CLIENT_NAME:<name>` (framed with `\n<<END>>\n`) | JSON status object confirming client handshake |
-| 1.1 Search by name | `SEARCH_NAME:<query>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` → full recipe details |
-| 1.2 Filter by category | `FILTER_CAT:<category>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` → full recipe details |
-| 1.3 Filter by area | `FILTER_AREA:<area>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` → full recipe details |
-| 1.4 Filter by ingredient | `FILTER_ING:<ingredient>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` → full recipe details |
-| 1.5 Random recipe | `RANDOM` | Full recipe details directly (ID, name, category, area, thumbnail, ingredients with measures, instructions) [cite: 2, 14] |
+| 1.1 Search by name | `SEARCH_NAME:<query>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` -> full recipe details |
+| 1.2 Filter by category | `FILTER_CAT:<category>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` -> full recipe details |
+| 1.3 Filter by area | `FILTER_AREA:<area>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` -> full recipe details |
+| 1.4 Filter by ingredient | `FILTER_ING:<ingredient>` | Step 1: Up to 15 recipes (ID, name, thumbnail URL) or error; Step 2: `GET_DETAILS:<id>` -> full recipe details |
+| 1.5 Random recipe | `RANDOM` | Full recipe details directly (ID, name, category, area, thumbnail, ingredients with measures, instructions) |
 | 2.1 List categories | `LIST_CATEGORIES` | List of all categories |
 | 2.2 List areas | `LIST_AREAS` | List of all areas |
 | 2.3 List ingredients | `LIST_INGREDIENTS` | List of all ingredients |
@@ -59,16 +59,16 @@ sequenceDiagram
     participant Server
     participant DataSource
 
-    Client->>Server: CLIENT_NAME:alice\n<<END>>\n
-    Server-->>Client: Handshake OK\n<<END>>\n
-    Client->>Server: SEARCH_NAME:chicken\n<<END>>\n
+    Client->>Server: CLIENT_NAME:alice
+    Server-->>Client: Handshake OK
+    Client->>Server: SEARCH_NAME:chicken
     Server->>DataSource: search_by_name("chicken")
     DataSource-->>Server: Up to 15 summaries (id, name, thumbnail)
-    Server-->>Client: Recipe list (max 15)\n<<END>>\n
-    Client->>Server: GET_DETAILS:52772\n<<END>>\n
+    Server-->>Client: Recipe list (max 15)
+    Client->>Server: GET_DETAILS:52772
     Server->>DataSource: get_details("52772")
-    DataSource-->>Server: Full recipe details & ingredients
-    Server-->>Client: Full recipe details\n<<END>>\n
+    DataSource-->>Server: Full recipe details and ingredients
+    Server-->>Client: Full recipe details
 ```
 
 ### One-Step Random Recipe Sequence Diagram (Option 1.5)
@@ -78,27 +78,57 @@ sequenceDiagram
     participant Server
     participant DataSource
 
-    Client->>Server: RANDOM\n<<END>>\n
+    Client->>Server: RANDOM
     Server->>DataSource: get_random()
-    DataSource-->>Server: Full recipe details & ingredients
-    Server-->>Client: Full recipe details\n<<END>>\n
+    DataSource-->>Server: Full recipe details and ingredients
+    Server-->>Client: Full recipe details
 ```
 
 ### Server Flowchart
 ```mermaid
 flowchart TD
-    A[Start Server & Load DataSource] --> B[Bind --host and --port & Listen]
+    A[Start Server and Load DataSource] --> B[Bind host and port and Listen]
     B --> C[Accept Client Connection]
-    C --> D[Receive Framed Message Until Delimiter]
-    D --> E{Client Disconnected?}
-    E -- Yes --> F[Close Client Socket & Log]
-    F --> C
-    E -- No --> G[Parse Command & Validate Input]
-    G --> H{QUIT?}
-    H -- Yes --> I[Send BYE & Close Socket]
-    I --> C
-    H -- No --> J[Query data_source.py & Build Response]
-    J --> K[Send Framed Response]
-    K --> D
+    C --> D[Spawn Client Thread]
+    D --> E[Receive Framed Message Until Delimiter]
+    E --> F{Client Disconnected?}
+    F -- Yes --> G[Close Client Socket in finally and Log]
+    F -- No --> H[Parse Command and Validate Input]
+    H --> I{QUIT?}
+    I -- Yes --> J[Send BYE and Close Socket in finally]
+    I -- No --> K[Query data_source.py Under Lock and Build Response]
+    K --> L[Send Framed Response]
+    L --> E
 ```
-```
+
+# Feature Status
+- Handshake (`CLIENT_NAME`): Done
+- 1.1 Search recipes by name: Done
+- 1.2 Filter recipes by category: Done
+- 1.3 Filter recipes by area (cuisine): Done
+- 1.4 Filter recipes by one main ingredient: Done
+- 1.5 Random recipe: Done
+- 2.1 List all categories: Done
+- 2.2 List all areas: Done
+- 2.3 List all ingredients: Done
+- Quit & clean disconnect: Done
+- One thread per client & `threading.Lock` synchronization: Done
+- Per-client JSON output files (`<client_name>_<option>_<group_ID>.json`): Done
+
+# Shared State and Locks
+
+| Shared Item | Why It Is Shared | Lock Protecting It |
+|---|---|---|
+| `active_clients` (`set` of active client sessions) in `server.py` | Accessed and mutated concurrently by multiple client handler threads on connect, handshake, disconnect, and `QUIT` | `clients_lock` (`threading.Lock`) |
+| `RecipeDataSource` internal state (`_meals`, `_categories`, `_areas`, `_ingredients`) in `data_source.py` | Read concurrently across multiple client threads serving searches, filters, random picks, details, and reference lists | `RecipeDataSource._lock` (`threading.Lock`) |
+| Server logging stream in `server.py` | Written concurrently by the main accept thread and per-client worker threads | `log_lock` (`threading.Lock`) |
+
+# Two-Machine Test
+- **Host IP & Guest IP:** To be filled after running across host OS and guest VM (or two machines) with `--host` and `--port`.
+- **Network Mode:** Bridged or NAT port-forwarded / Host-only network mode; firewall rules checked so TCP traffic reaches the server port.
+- **Capture & Problems Solved:** Packet/connection verification notes and any firewall or routing issues resolved during testing.
+
+# Version History
+- `phase-0` (v0): Initial protocol design and diagrams in `README.md`.
+- `phase-1` (v1): Single-threaded TCP server, CLI client, and sample `data_source.py` layer.
+- `phase-2` (v2): Multithreaded server (one thread per client), `threading.Lock` synchronization, thread names and client addresses in logs, and per-client JSON output files.
