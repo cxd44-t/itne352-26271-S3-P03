@@ -1,10 +1,11 @@
-"""Command-line TCP client for Phase 1 Recipe Discovery System."""
+"""Command-line TCP client for Phase 2 Recipe Discovery System."""
 
 import argparse
 import json
+import os
 import socket
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 END_MARKER = "\n<<END>>\n"
 
@@ -23,10 +24,26 @@ Quit - Close connection cleanly
 """
 
 
+def sanitize_filename_part(value: str) -> str:
+    """Return a filesystem-safe identifier for output file names."""
+    cleaned = "".join(ch for ch in value.strip() if ch.isalnum() or ch in ("_", "-", "."))
+    return cleaned or "client"
+
+
+def save_result_json(client_name: str, option: str, group_id: str, displayed_data: Any) -> str:
+    """Save exact displayed result data to <client_name>_<option>_<group_ID>.json."""
+    safe_client = sanitize_filename_part(client_name)
+    safe_opt = sanitize_filename_part(option)
+    safe_group = sanitize_filename_part(group_id)
+    filename = f"{safe_client}_{safe_opt}_{safe_group}.json"
+    with open(filename, "w", encoding="utf-8") as handle:
+        json.dump(displayed_data, handle, indent=2, ensure_ascii=False)
+    return filename
+
+
 def send_command(sock: socket.socket, command_str: str) -> None:
     """Send a framed command string to the server."""
-    payload = (command_str + END_MARKER).encode("utf-8")
-    sock.sendall(payload)
+    sock.sendall((command_str + END_MARKER).encode("utf-8"))
 
 
 def receive_response(sock: socket.socket, buffer: bytearray) -> Dict[str, Any]:
@@ -45,23 +62,31 @@ def receive_response(sock: socket.socket, buffer: bytearray) -> Dict[str, Any]:
         buffer.extend(chunk)
 
 
-def display_summary_list(items: List[Dict[str, str]]) -> None:
+def format_summary_list(items: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Return up to 15 summary items matching what is displayed to the user."""
+    return [
+        {
+            "id": str(item.get("id", "")),
+            "name": str(item.get("name", "")),
+            "thumbnail": str(item.get("thumbnail", "")),
+        }
+        for item in items[:15]
+    ]
+
+
+def display_summary_list(shown_items: List[Dict[str, str]]) -> None:
     """Print up to 15 recipe summaries clearly."""
-    if not items:
+    if not shown_items:
         print("No matching recipes found.")
         return
-    print(f"Found {len(items)} recipe(s) (max 15 shown):")
-    for idx, item in enumerate(items[:15], start=1):
-        meal_id = item.get("id", "")
-        name = item.get("name", "")
-        thumb = item.get("thumbnail", "")
-        print(f"  {idx}. [{meal_id}] {name} | Thumbnail: {thumb}")
+    print(f"Found {len(shown_items)} recipe(s) (max 15 shown):")
+    for idx, item in enumerate(shown_items, start=1):
+        print(f"  {idx}. [{item['id']}] {item['name']} | Thumbnail: {item['thumbnail']}")
 
 
 def display_recipe_details(details: Dict[str, Any]) -> None:
     """Print full recipe details including ingredients and multi-line instructions."""
-    print("
---- Recipe Details ---")
+    print("\n--- Recipe Details ---")
     print(f"ID:       {details.get('id', '')}")
     print(f"Name:     {details.get('name', '')}")
     print(f"Category: {details.get('category', '')}")
@@ -74,27 +99,27 @@ def display_recipe_details(details: Dict[str, Any]) -> None:
         print(f"  - {ing}: {msr}".rstrip(": "))
     print("Instructions:")
     print(details.get("instructions", ""))
-    print("----------------------
-")
+    print("----------------------\n")
 
 
 def display_reference_list(title: str, entries: List[str]) -> None:
     """Print a reference list such as categories, areas, or ingredients."""
-    print(f"
---- {title} ({len(entries)}) ---")
+    print(f"\n--- {title} ({len(entries)}) ---")
     for entry in entries:
         print(f"  - {entry}")
-    print("----------------------------
-")
+    print("----------------------------\n")
 
 
 def handle_two_step_flow(
     sock: socket.socket,
     buffer: bytearray,
     command_prefix: str,
+    option_code: str,
     prompt_label: str,
+    client_name: str,
+    group_id: str,
 ) -> None:
-    """Execute a two-step search/filter flow followed by ID selection for full details."""
+    """Execute a two-step search/filter flow, save JSON files, and fetch full details."""
     term = input(f"Enter {prompt_label}: ").strip()
     if not term:
         print("Input cannot be empty.")
@@ -106,9 +131,10 @@ def handle_two_step_flow(
         print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
         return
 
-    summaries = resp.get("data", [])
-    display_summary_list(summaries)
-    if not summaries:
+    shown_summaries = format_summary_list(resp.get("data", []))
+    display_summary_list(shown_summaries)
+    save_result_json(client_name, option_code, group_id, shown_summaries)
+    if not shown_summaries:
         return
 
     selection = input("Select number (1-N) or enter Recipe ID (or press Enter to cancel): ").strip()
@@ -116,10 +142,8 @@ def handle_two_step_flow(
         return
 
     chosen_id = selection
-    if selection.isdigit():
-        num = int(selection)
-        if 1 <= num <= len(summaries):
-            chosen_id = summaries[num - 1].get("id", selection)
+    if selection.isdigit() and 1 <= int(selection) <= len(shown_summaries):
+        chosen_id = shown_summaries[int(selection) - 1]["id"]
 
     send_command(sock, f"GET_DETAILS:{chosen_id}")
     detail_resp = receive_response(sock, buffer)
@@ -127,10 +151,59 @@ def handle_two_step_flow(
         print(f"Error [{detail_resp.get('code', 'ERR')}]: {detail_resp.get('message', 'Unknown error')}")
         return
 
-    display_recipe_details(detail_resp.get("data", {}))
+    details = detail_resp.get("data", {})
+    display_recipe_details(details)
+    save_result_json(client_name, f"{option_code}_details", group_id, details)
 
 
-def run_session(sock: socket.socket, client_name: str) -> None:
+def _handle_menu_choice(
+    choice: str,
+    sock: socket.socket,
+    buffer: bytearray,
+    client_name: str,
+    group_id: str,
+) -> None:
+    """Handle one menu action and write the displayed output to a JSON file."""
+    two_step_map = {
+        "1.1": ("SEARCH_NAME", "recipe name keyword"),
+        "1.2": ("FILTER_CAT", "category"),
+        "1.3": ("FILTER_AREA", "area (cuisine)"),
+        "1.4": ("FILTER_ING", "main ingredient"),
+    }
+    if choice in two_step_map:
+        prefix, label = two_step_map[choice]
+        handle_two_step_flow(sock, buffer, prefix, choice, label, client_name, group_id)
+        return
+
+    ref_map = {
+        "2.1": ("LIST_CATEGORIES", "Categories"),
+        "2.2": ("LIST_AREAS", "Areas"),
+        "2.3": ("LIST_INGREDIENTS", "Ingredients"),
+    }
+    if choice == "1.5":
+        send_command(sock, "RANDOM")
+        resp = receive_response(sock, buffer)
+        if resp.get("status") == "ok":
+            details = resp.get("data", {})
+            display_recipe_details(details)
+            save_result_json(client_name, "1.5", group_id, details)
+        else:
+            print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
+    elif choice in ref_map:
+        cmd, title = ref_map[choice]
+        send_command(sock, cmd)
+        resp = receive_response(sock, buffer)
+        if resp.get("status") == "ok":
+            entries = list(resp.get("data", []))
+            display_reference_list(title, entries)
+            save_result_json(client_name, choice, group_id, entries)
+        else:
+            print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
+    else:
+        print("Invalid menu choice. Please choose 1.1-1.5, 2.1-2.3, or Quit.")
+
+
+def run_session(sock: socket.socket, client_name: str, group_id: str) -> None:
     """Perform handshake and run the interactive menu loop."""
     buffer = bytearray()
     send_command(sock, f"CLIENT_NAME:{client_name}")
@@ -143,73 +216,25 @@ def run_session(sock: socket.socket, client_name: str) -> None:
     while True:
         print(MENU_TEXT)
         choice = input("Select an option: ").strip()
-
         if choice.lower() == "quit":
             send_command(sock, "QUIT")
             bye_resp = receive_response(sock, buffer)
             print(f"Server: {bye_resp.get('data', {}).get('message', 'BYE')}")
             break
-
-        if choice == "1.1":
-            handle_two_step_flow(sock, buffer, "SEARCH_NAME", "recipe name keyword")
-        elif choice == "1.2":
-            handle_two_step_flow(sock, buffer, "FILTER_CAT", "category")
-        elif choice == "1.3":
-            handle_two_step_flow(sock, buffer, "FILTER_AREA", "area (cuisine)")
-        elif choice == "1.4":
-            handle_two_step_flow(sock, buffer, "FILTER_ING", "main ingredient")
-        elif choice == "1.5":
-            send_command(sock, "RANDOM")
-            resp = receive_response(sock, buffer)
-            if resp.get("status") == "ok":
-                display_recipe_details(resp.get("data", {}))
-            else:
-                print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
-        elif choice == "2.1":
-            send_command(sock, "LIST_CATEGORIES")
-            resp = receive_response(sock, buffer)
-            if resp.get("status") == "ok":
-                display_reference_list("Categories", resp.get("data", []))
-            else:
-                print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
-        elif choice == "2.2":
-            send_command(sock, "LIST_AREAS")
-            resp = receive_response(sock, buffer)
-            if resp.get("status") == "ok":
-                display_reference_list("Areas", resp.get("data", []))
-            else:
-                print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
-        elif choice == "2.3":
-            send_command(sock, "LIST_INGREDIENTS")
-            resp = receive_response(sock, buffer)
-            if resp.get("status") == "ok":
-                display_reference_list("Ingredients", resp.get("data", []))
-            else:
-                print(f"Error [{resp.get('code', 'ERR')}]: {resp.get('message', 'Unknown error')}")
-        else:
-            print("Invalid menu choice. Please choose 1.1-1.5, 2.1-2.3, or Quit.")
+        _handle_menu_choice(choice, sock, buffer, client_name, group_id)
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for the TCP client."""
-    parser = argparse.ArgumentParser(description="Phase 1 Recipe Discovery TCP Client")
+    parser = argparse.ArgumentParser(description="Phase 2 Recipe Discovery TCP Client")
+    parser.add_argument("--host", type=str, required=True, help="Server IP address to connect to")
+    parser.add_argument("--port", type=int, required=True, help="Server TCP port number")
+    parser.add_argument("--name", type=str, required=True, help="Client name for handshake and files")
     parser.add_argument(
-        "--host",
+        "--group-id",
         type=str,
-        required=True,
-        help="Server IP address to connect to",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        required=True,
-        help="Server TCP port number",
-    )
-    parser.add_argument(
-        "--name",
-        type=str,
-        required=True,
-        help="Client name used for handshake and output filenames",
+        default=os.environ.get("GROUP_ID", "01"),
+        help="Group ID used in output filenames (default: 01)",
     )
     return parser.parse_args()
 
@@ -220,12 +245,11 @@ def main() -> None:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.connect((args.host, args.port))
-        run_session(sock, args.name)
+        run_session(sock, args.name, args.group_id)
     except (OSError, ConnectionError, json.JSONDecodeError) as exc:
         print(f"Connection/protocol error: {exc}", file=sys.stderr)
     except KeyboardInterrupt:
-        print("
-Client interrupted by user.")
+        print("\nClient interrupted by user.")
     finally:
         try:
             sock.close()
