@@ -1,8 +1,9 @@
-"""Data access layer for Phase 1 Recipe Discovery System (sample JSON data)."""
+"""Data access layer for Recipe Discovery System (thread-safe sample JSON data)."""
 
 import json
 import os
 import random
+import threading
 from typing import Any, Dict, List, Optional
 
 
@@ -11,11 +12,12 @@ class DataSourceError(Exception):
 
 
 class RecipeDataSource:
-    """Loads recipe and reference data from sample JSON files."""
+    """Thread-safe loader and query interface for sample recipe and reference data."""
 
     def __init__(self, data_dir: str = "sample_data") -> None:
-        """Initialize the data source with a directory of sample JSON files."""
+        """Initialize the data source and load sample JSON files."""
         self.data_dir = data_dir
+        self._lock = threading.Lock()
         self._meals: List[Dict[str, Any]] = []
         self._categories: List[str] = []
         self._areas: List[str] = []
@@ -71,23 +73,40 @@ class RecipeDataSource:
 
     def get_reference_lists(self) -> Dict[str, List[str]]:
         """Return reference lists for categories, areas, and ingredients."""
-        return {
-            "categories": list(self._categories),
-            "areas": list(self._areas),
-            "ingredients": list(self._ingredients),
-        }
+        with self._lock:
+            return {
+                "categories": list(self._categories),
+                "areas": list(self._areas),
+                "ingredients": list(self._ingredients),
+            }
 
     def search_by_name(self, query: str) -> List[Dict[str, str]]:
         """Search recipes by case-insensitive substring match on meal name (max 15)."""
         needle = query.strip().lower()
         if not needle:
             return []
-        matches = [
-            self._to_summary(meal)
-            for meal in self._meals
-            if needle in str(meal.get("strMeal", "")).lower()
-        ]
+        with self._lock:
+            matches = [
+                self._to_summary(meal)
+                for meal in self._meals
+                if needle in str(meal.get("strMeal", "")).lower()
+            ]
         return matches[:15]
+
+    def _matches_filter(self, meal: Dict[str, Any], filter_type: str, target: str) -> bool:
+        """Return True if a meal matches the given category, area, or ingredient."""
+        if filter_type == "category":
+            return str(meal.get("strCategory", "")).strip().lower() == target
+        if filter_type == "area":
+            return str(meal.get("strArea", "")).strip().lower() == target
+        if filter_type == "ingredient":
+            if str(meal.get("strIngredient1", "")).strip().lower() == target:
+                return True
+            for idx in range(1, 21):
+                ing_val = str(meal.get(f"strIngredient{idx}", "")).strip().lower()
+                if ing_val == target:
+                    return True
+        return False
 
     def filter_by(self, filter_type: str, value: str) -> List[Dict[str, str]]:
         """Filter recipes by category, area, or main ingredient (max 15)."""
@@ -96,42 +115,30 @@ class RecipeDataSource:
             return []
 
         results: List[Dict[str, str]] = []
-        for meal in self._meals:
-            matched = False
-            if filter_type == "category":
-                matched = str(meal.get("strCategory", "")).strip().lower() == target
-            elif filter_type == "area":
-                matched = str(meal.get("strArea", "")).strip().lower() == target
-            elif filter_type == "ingredient":
-                main_ing = str(meal.get("strIngredient1", "")).strip().lower()
-                if main_ing == target:
-                    matched = True
-                else:
-                    for idx in range(1, 21):
-                        ing_val = str(meal.get(f"strIngredient{idx}", "")).strip().lower()
-                        if ing_val == target:
-                            matched = True
-                            break
-            if matched:
-                results.append(self._to_summary(meal))
-            if len(results) >= 15:
-                break
+        with self._lock:
+            for meal in self._meals:
+                if self._matches_filter(meal, filter_type, target):
+                    results.append(self._to_summary(meal))
+                if len(results) >= 15:
+                    break
         return results
 
     def get_details(self, meal_id: str) -> Optional[Dict[str, Any]]:
         """Return full recipe details for a given meal ID, or None if not found."""
         clean_id = meal_id.strip()
-        for meal in self._meals:
-            if str(meal.get("idMeal", "")).strip() == clean_id:
-                return self._format_details(meal)
+        with self._lock:
+            for meal in self._meals:
+                if str(meal.get("idMeal", "")).strip() == clean_id:
+                    return self._format_details(meal)
         return None
 
     def get_random(self) -> Optional[Dict[str, Any]]:
         """Return full details for a random recipe, or None if no recipes exist."""
-        if not self._meals:
-            return None
-        chosen = random.choice(self._meals)
-        return self._format_details(chosen)
+        with self._lock:
+            if not self._meals:
+                return None
+            chosen = random.choice(self._meals)
+            return self._format_details(chosen)
 
     @staticmethod
     def _format_details(meal: Dict[str, Any]) -> Dict[str, Any]:
