@@ -3,14 +3,14 @@
 - **GitHub Usernames:** cxdr44-t, omarr-ahmed
 
 # Overview
-This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client. The system answers recipe queries from TheMealDB and local reference storage using a hybrid pattern, with concurrency, thread synchronization locks, thread-aware logging, and per-client JSON outputs introduced in Phase 2.
+This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client. In Phase 2, the system serves recipe and reference queries from local JSON datasets (`meals.json` and `reference.json`) with one thread per client, `threading.Lock` synchronization, thread-aware logging, and per-client JSON output files.
 
 # How to Run
 Run all components from a terminal (CMD, PowerShell, or bash) with command-line arguments rather than the VS Code Run button or double-clicking files. Never hard-code `localhost` in the final version.
 
 ### Requirements
-- Python 3 standard library (`argparse`, `json`, `logging`, `socket`, `sys`, `os`, `random`, `threading`, `typing`).
-- Sample data directory (`sample_data/`) containing `meals.json` and `reference.json` for Phases 1 and 2.
+- Python 3 standard library (`argparse`, `json`, `logging`, `os`, `random`, `socket`, `sys`, `threading`, `typing`).
+- Sample data directory (`sample_data/`) containing `meals.json` and `reference.json`.
 
 ### Start the Server
 ```bash
@@ -41,14 +41,17 @@ For options 1.1–1.4, the server first returns up to 15 matching items (ID, nam
 | Quit | `QUIT` | `BYE` confirmation and clean socket close |
 
 ## 2. Message Format and Boundary Decision
-**Format:** UTF-8 encoded JSON response payloads and newline/text command strings structured with command prefixes (`COMMAND:argument`).
+**Format:** UTF-8 encoded JSON response payloads and text command strings structured with command prefixes (`COMMAND:argument`).
 
 **Message Boundary Decision:** Because TCP is a byte stream and does not preserve message boundaries while recipe instructions contain internal line breaks, every message is terminated with the explicit delimiter `\n<<END>>\n` and accumulated in a receive buffer until the delimiter is found. This prevents partial reads and multi-line instruction truncation.
 
 ## 3. Error Responses
-- `ERR: UNKNOWN_OPTION` / `UNKNOWN_OPTION` — Returned when a client sends an unrecognized command or invalid menu selection.
-- `ERR: INVALID_ID` / `INVALID_ID` — Returned when a requested recipe ID is missing, invalid, or not found.
-- `ERR: API_TIMEOUT` / `INVALID_INPUT` — Returned when upstream data retrieval times out or request input is empty/malformed.
+Errors are returned as framed JSON objects (`{"status": "error", "code": "<code>", "message": "<details>"}`) using these codes:
+- `UNKNOWN_OPTION` — Unrecognized command or invalid menu selection.
+- `INVALID_ID` — Missing recipe ID or no matching recipe found for `GET_DETAILS`.
+- `INVALID_INPUT` — Empty client name, missing query/filter argument, or malformed request data.
+- `EMPTY_REQUEST` — Blank command received.
+- `NO_RESULTS` — Requested dataset has no records available (e.g., empty meal list on `RANDOM`).
 
 ## 4. Diagrams
 
@@ -106,7 +109,7 @@ flowchart TD
 - 1.1 Search recipes by name: Done
 - 1.2 Filter recipes by category: Done
 - 1.3 Filter recipes by area (cuisine): Done
-- 1.4 Filter recipes by one main ingredient: Done
+- 1.4 Filter recipes by ingredient: Done
 - 1.5 Random recipe: Done
 - 2.1 List all categories: Done
 - 2.2 List all areas: Done
