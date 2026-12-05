@@ -102,14 +102,14 @@ class RecipeDataSource:
         if filter_type == "ingredient":
             if str(meal.get("strIngredient1", "")).strip().lower() == target:
                 return True
-            for idx in range(1, 21):
+            for idx in range(2, 21):
                 ing_val = str(meal.get(f"strIngredient{idx}", "")).strip().lower()
                 if ing_val == target:
                     return True
         return False
 
     def filter_by(self, filter_type: str, value: str) -> List[Dict[str, str]]:
-        """Filter recipes by category, area, or main ingredient (max 15)."""
+        """Filter recipes by category, area, or ingredient (max 15)."""
         target = value.strip().lower()
         if not target:
             return []
@@ -126,6 +126,8 @@ class RecipeDataSource:
     def get_details(self, meal_id: str) -> Optional[Dict[str, Any]]:
         """Return full recipe details for a given meal ID, or None if not found."""
         clean_id = meal_id.strip()
+        if not clean_id:
+            return None
         with self._lock:
             for meal in self._meals:
                 if str(meal.get("idMeal", "")).strip() == clean_id:
@@ -137,8 +139,7 @@ class RecipeDataSource:
         with self._lock:
             if not self._meals:
                 return None
-            chosen = random.choice(self._meals)
-            return self._format_details(chosen)
+
 
     @staticmethod
     def _format_details(meal: Dict[str, Any]) -> Dict[str, Any]:
