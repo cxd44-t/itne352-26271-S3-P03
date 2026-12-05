@@ -14,7 +14,7 @@ MENU_TEXT = """
 1.1 - Search recipes by name
 1.2 - Filter recipes by category
 1.3 - Filter recipes by area (cuisine)
-1.4 - Filter recipes by one main ingredient
+1.4 - Filter recipes by ingredient
 1.5 - Random recipe
 2.1 - List all categories
 2.2 - List all areas
@@ -168,7 +168,7 @@ def _handle_menu_choice(
         "1.1": ("SEARCH_NAME", "recipe name keyword"),
         "1.2": ("FILTER_CAT", "category"),
         "1.3": ("FILTER_AREA", "area (cuisine)"),
-        "1.4": ("FILTER_ING", "main ingredient"),
+        "1.4": ("FILTER_ING", "ingredient"),
     }
     if choice in two_step_map:
         prefix, label = two_step_map[choice]
