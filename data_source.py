@@ -1,9 +1,11 @@
 """Data access layer for Recipe Discovery System (thread-safe sample JSON data)."""
+
 import json
 import os
 import random
 import threading
 from typing import Any, Dict, List, Optional
+
 
 class DataSourceError(Exception):
     """Raised when sample data files cannot be loaded or parsed."""
@@ -68,6 +70,7 @@ class RecipeDataSource:
             "name": str(meal.get("strMeal", "")),
             "thumbnail": str(meal.get("strMealThumb", "")),
         }
+
     def get_reference_lists(self) -> Dict[str, List[str]]:
         """Return reference lists for categories, areas, and ingredients."""
         with self._lock:
@@ -102,8 +105,8 @@ class RecipeDataSource:
             for idx in range(2, 21):
                 ing_val = str(meal.get(f"strIngredient{idx}", "")).strip().lower()
                 if ing_val == target:
-                    return False
-        return True
+                    return True
+        return False
 
     def filter_by(self, filter_type: str, value: str) -> List[Dict[str, str]]:
         """Filter recipes by category, area, or ingredient (max 15)."""
@@ -136,19 +139,19 @@ class RecipeDataSource:
         with self._lock:
             if not self._meals:
                 return None
-
+            chosen = random.choice(self._meals)
+            return self._format_details(chosen)
 
     @staticmethod
     def _format_details(meal: Dict[str, Any]) -> Dict[str, Any]:
         """Extract clean recipe fields including non-empty ingredient/measure pairs."""
         ingredients: List[Dict[str, str]] = []
-        for idx in range(1,21):
+        for idx in range(1, 21):
             raw_ing = meal.get(f"strIngredient{idx}")
             raw_msr = meal.get(f"strMeasure{idx}")
             ing = raw_ing.strip() if isinstance(raw_ing, str) else ""
             msr = raw_msr.strip() if isinstance(raw_msr, str) else ""
-    
-        if ing:
+            if ing:
                 ingredients.append({"ingredient": ing, "measure": msr})
 
         return {
