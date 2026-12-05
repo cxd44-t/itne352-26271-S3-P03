@@ -81,14 +81,14 @@ def make_error(code: str, message: str) -> Dict[str, Any]:
     return {"status": "error", "code": code, "message": message}
 
 
-def _register_client(addr: Tuple[str, int], new_name: str, old_key: str) -> str:
-    """Register or update the client identity under clients_lock."""
+def _register_client(addr: Tuple[str, int], new_name: str, old_key: str) -> Tuple[str, str]:
+    """Register or update the client identity under clients_lock; return (safe_name, new_key)."""
     safe_name = "".join(ch for ch in new_name if ch.isalnum() or ch in ("_", "-")) or "client"
     label = f"{safe_name}@{addr[0]}:{addr[1]}"
     with clients_lock:
         active_clients.discard(old_key)
         active_clients.add(label)
-    return safe_name
+    return safe_name, label
 
 
 def _dispatch_query(command: str, arg: str, ds: RecipeDataSource) -> Dict[str, Any]:
@@ -138,11 +138,11 @@ def handle_request(
     client_name: str,
     addr: Tuple[str, int],
     session_key: str,
-) -> Tuple[Dict[str, Any], str, bool]:
-    """Parse and execute a client protocol message; return (response, updated_name, should_quit)."""
+) -> Tuple[Dict[str, Any], str, str, bool]:
+    """Parse and execute a client message; return (response, updated_name, updated_key, quit)."""
     line = raw_line.strip()
     if not line:
-        return make_error("EMPTY_REQUEST", "Empty request received"), client_name, False
+        return make_error("EMPTY_REQUEST", "Empty request received"), client_name, session_key, False
 
     if ":" in line:
         command, arg = [part.strip() for part in line.split(":", 1)]
@@ -152,16 +152,31 @@ def handle_request(
 
     if command == "CLIENT_NAME":
         if not arg:
-            return make_error("INVALID_INPUT", "Client name cannot be empty"), client_name, False
-        safe_name = _register_client(addr, arg, session_key)
+            return (
+                make_error("INVALID_INPUT", "Client name cannot be empty"),
+                client_name,
+                session_key,
+                False,
+            )
+        safe_name, new_key = _register_client(addr, arg, session_key)
         log_info("Handshake complete for client='%s' from %s:%d", safe_name, addr[0], addr[1])
-        return {"status": "ok", "type": "handshake", "data": {"name": safe_name}}, safe_name, False
+        return (
+            {"status": "ok", "type": "handshake", "data": {"name": safe_name}},
+            safe_name,
+            new_key,
+            False,
+        )
 
     if command == "QUIT":
         log_info("Client '%s' (%s:%d) requested QUIT", client_name, addr[0], addr[1])
-        return {"status": "ok", "type": "bye", "data": {"message": "BYE"}}, client_name, True
+        return (
+            {"status": "ok", "type": "bye", "data": {"message": "BYE"}},
+            client_name,
+            session_key,
+            True,
+        )
 
-    return _dispatch_query(command, arg, ds), client_name, False
+    return _dispatch_query(command, arg, ds), client_name, session_key, False
 
 
 def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSource) -> None:
@@ -182,11 +197,17 @@ def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSourc
                 break
 
             try:
-                response, client_name, should_quit = handle_request(
+                response, client_name, session_key, should_quit = handle_request(
                     raw_msg, ds, client_name, addr, session_key
                 )
             except (ValueError, KeyError, TypeError) as exc:
-                log_warning("Invalid request from '%s' (%s:%d): %s", client_name, addr[0], addr[1], exc)
+                log_warning(
+                    "Invalid request from '%s' (%s:%d): %s",
+                    client_name,
+                    addr[0],
+                    addr[1],
+                    exc,
+                )
                 response = make_error("INVALID_INPUT", "Malformed request data")
                 should_quit = False
 
@@ -198,7 +219,6 @@ def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSourc
     finally:
         with clients_lock:
             active_clients.discard(session_key)
-            active_clients.discard(f"{client_name}@{addr[0]}:{addr[1]}")
         try:
             conn.close()
         except OSError:
