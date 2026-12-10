@@ -1,165 +1,174 @@
-"""Data access layer for Recipe Discovery System (thread-safe sample JSON data)."""
+"""Data access layer for the Recipe Discovery System (TheMealDB API)."""
 
 import json
+import logging
 import os
-import random
 import threading
 from typing import Any, Dict, List, Optional
 
+import requests
+
+BASE_URL = "https://www.themealdb.com/api/json/v1/1/"
+REQUEST_TIMEOUT = 10
+MAX_RESULTS = 15
+
+FILTER_PARAMS = {"category": "c", "area": "a", "ingredient": "i"}
+REFERENCE_LISTS = {
+    "categories": ("c", "strCategory"),
+    "areas": ("a", "strArea"),
+    "ingredients": ("i", "strIngredient"),
+}
+
+logger = logging.getLogger("recipe_server.data_source")
+
 
 class DataSourceError(Exception):
-    """Raised when sample data files cannot be loaded or parsed."""
+    """Base error for any problem in the data layer."""
+
+
+class ApiError(DataSourceError):
+    """Raised on API timeout, connection problem, or HTTP error."""
+
+
+class NoResultsError(DataSourceError):
+    """Raised when TheMealDB returns no meals (meals is null)."""
+
+
+def _text(value: Any) -> str:
+    """Return a stripped string, or an empty string for null values."""
+    return value.strip() if isinstance(value, str) else ""
 
 
 class RecipeDataSource:
-    """Thread-safe loader and query interface for sample recipe and reference data."""
+    """Thread-safe interface to TheMealDB and the reference file."""
 
-    def __init__(self, data_dir: str = "sample_data") -> None:
-        """Initialize the data source and load sample JSON files."""
-        self.data_dir = data_dir
+    def __init__(self, group_id: str = "03", data_dir: str = ".") -> None:
+        """Fetch the reference lists once and save them to a file."""
+        self.reference_file = os.path.join(
+            data_dir, f"reference_{group_id}.json"
+        )
         self._lock = threading.Lock()
-        self._meals: List[Dict[str, Any]] = []
-        self._categories: List[str] = []
-        self._areas: List[str] = []
-        self._ingredients: List[str] = []
-        self._load_samples()
+        self._load_reference_lists()
 
-    def _load_json_file(self, filename: str) -> Any:
-        """Read and parse a JSON file from the configured data directory."""
-        filepath = os.path.join(self.data_dir, filename)
-        if not os.path.exists(filepath):
-            raise DataSourceError(f"Sample file not found: {filepath}")
+    @staticmethod
+    def _call_api(endpoint: str, params: Dict[str, str]) -> Any:
+        """Send one GET request to TheMealDB and return the parsed JSON."""
+        logger.info("API call: %s %s", endpoint, params)
         try:
-            with open(filepath, "r", encoding="utf-8") as handle:
-                return json.load(handle)
+            response = requests.get(
+                BASE_URL + endpoint, params=params, timeout=REQUEST_TIMEOUT
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.Timeout as exc:
+            raise ApiError("TheMealDB request timed out") from exc
+        except requests.HTTPError as exc:
+            raise ApiError(f"TheMealDB HTTP error: {exc}") from exc
+        except requests.ConnectionError as exc:
+            raise ApiError("Cannot connect to TheMealDB") from exc
+        except ValueError as exc:
+            raise ApiError("TheMealDB returned invalid JSON") from exc
+
+    def _get_meals(
+        self, endpoint: str, params: Dict[str, str]
+    ) -> List[Dict[str, Any]]:
+        """Call the API and return the meals list, or raise NoResultsError."""
+        data = self._call_api(endpoint, params)
+        meals = data.get("meals") if isinstance(data, dict) else None
+        if not isinstance(meals, list) or not meals:
+            raise NoResultsError("No results found")
+        return meals
+
+    def _load_reference_lists(self) -> None:
+        """Fetch categories, areas and ingredients once; save to the file."""
+        reference: Dict[str, List[str]] = {}
+        for key, (param, field) in REFERENCE_LISTS.items():
+            meals = self._get_meals("list.php", {param: "list"})
+            reference[key] = [
+                _text(item.get(field)) for item in meals
+                if _text(item.get(field))
+            ]
+        try:
+            with self._lock:
+                with open(self.reference_file, "w", encoding="utf-8") as fh:
+                    json.dump(reference, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            raise DataSourceError(
+                f"Cannot write {self.reference_file}: {exc}"
+            ) from exc
+        logger.info(
+            "Reference lists fetched once from API and saved to %s",
+            self.reference_file,
+        )
+
+    def get_reference_lists(self) -> Dict[str, List[str]]:
+        """Return the reference lists from the file (no API call)."""
+        try:
+            with self._lock:
+                with open(self.reference_file, "r", encoding="utf-8") as fh:
+                    reference = json.load(fh)
         except (OSError, json.JSONDecodeError) as exc:
-            raise DataSourceError(f"Failed to read JSON file {filepath}: {exc}") from exc
-
-    def _load_samples(self) -> None:
-        """Load meals and reference lists from sample JSON files."""
-        meals_data = self._load_json_file("meals.json")
-        if isinstance(meals_data, dict) and isinstance(meals_data.get("meals"), list):
-            self._meals = meals_data["meals"]
-        elif isinstance(meals_data, list):
-            self._meals = meals_data
-        else:
-            raise DataSourceError("Invalid structure in meals.json")
-
-        ref_data = self._load_json_file("reference.json")
-        if not isinstance(ref_data, dict):
-            raise DataSourceError("Invalid structure in reference.json")
-
-        self._categories = [
-            str(item.get("strCategory", item)) if isinstance(item, dict) else str(item)
-            for item in ref_data.get("categories", [])
-        ]
-        self._areas = [
-            str(item.get("strArea", item)) if isinstance(item, dict) else str(item)
-            for item in ref_data.get("areas", [])
-        ]
-        self._ingredients = [
-            str(item.get("strIngredient", item)) if isinstance(item, dict) else str(item)
-            for item in ref_data.get("ingredients", [])
-        ]
+            raise DataSourceError(
+                f"Cannot read {self.reference_file}: {exc}"
+            ) from exc
+        logger.info(
+            "Reference lists served from %s (no API call)",
+            self.reference_file,
+        )
+        return reference
 
     @staticmethod
     def _to_summary(meal: Dict[str, Any]) -> Dict[str, str]:
-        """Convert a full meal record to a summary dict (ID, name, thumbnail)."""
+        """Convert a meal record to a summary (ID, name, thumbnail)."""
         return {
-            "id": str(meal.get("idMeal", "")),
-            "name": str(meal.get("strMeal", "")),
-            "thumbnail": str(meal.get("strMealThumb", "")),
+            "id": _text(meal.get("idMeal")),
+            "name": _text(meal.get("strMeal")),
+            "thumbnail": _text(meal.get("strMealThumb")),
         }
 
-    def get_reference_lists(self) -> Dict[str, List[str]]:
-        """Return reference lists for categories, areas, and ingredients."""
-        with self._lock:
-            return {
-                "categories": list(self._categories),
-                "areas": list(self._areas),
-                "ingredients": list(self._ingredients),
-            }
-
     def search_by_name(self, query: str) -> List[Dict[str, str]]:
-        """Search recipes by case-insensitive substring match on meal name (max 15)."""
-        needle = query.strip().lower()
-        if not needle:
-            return []
-        with self._lock:
-            matches = [
-                self._to_summary(meal)
-                for meal in self._meals
-                if needle in str(meal.get("strMeal", "")).lower()
-            ]
-        return matches[:15]
-
-    def _matches_filter(self, meal: Dict[str, Any], filter_type: str, target: str) -> bool:
-        """Return True if a meal matches the given category, area, or ingredient."""
-        if filter_type == "category":
-            return str(meal.get("strCategory", "")).strip().lower() == target
-        if filter_type == "area":
-            return str(meal.get("strArea", "")).strip().lower() == target
-        if filter_type == "ingredient":
-            if str(meal.get("strIngredient1", "")).strip().lower() == target:
-                return True
-            for idx in range(2, 21):
-                ing_val = str(meal.get(f"strIngredient{idx}", "")).strip().lower()
-                if ing_val == target:
-                    return True
-        return False
+        """Search recipes by name through the API (max 15 results)."""
+        meals = self._get_meals("search.php", {"s": query.strip()})
+        return [self._to_summary(meal) for meal in meals[:MAX_RESULTS]]
 
     def filter_by(self, filter_type: str, value: str) -> List[Dict[str, str]]:
-        """Filter recipes by category, area, or ingredient (max 15)."""
-        target = value.strip().lower()
-        if not target:
-            return []
-
-        results: List[Dict[str, str]] = []
-        with self._lock:
-            for meal in self._meals:
-                if self._matches_filter(meal, filter_type, target):
-                    results.append(self._to_summary(meal))
-                if len(results) >= 15:
-                    break
-        return results
+        """Filter recipes by category, area or ingredient (max 15)."""
+        param = FILTER_PARAMS.get(filter_type)
+        if param is None:
+            raise ValueError(f"Unknown filter type '{filter_type}'")
+        meals = self._get_meals("filter.php", {param: value.strip()})
+        return [self._to_summary(meal) for meal in meals[:MAX_RESULTS]]
 
     def get_details(self, meal_id: str) -> Optional[Dict[str, Any]]:
-        """Return full recipe details for a given meal ID, or None if not found."""
-        clean_id = meal_id.strip()
-        if not clean_id:
+        """Return full details for a meal ID, or None if it does not exist."""
+        try:
+            meals = self._get_meals("lookup.php", {"i": meal_id.strip()})
+        except NoResultsError:
             return None
-        with self._lock:
-            for meal in self._meals:
-                if str(meal.get("idMeal", "")).strip() == clean_id:
-                    return self._format_details(meal)
-        return None
+        return self._format_details(meals[0])
 
-    def get_random(self) -> Optional[Dict[str, Any]]:
-        """Return full details for a random recipe, or None if no recipes exist."""
-        with self._lock:
-            if not self._meals:
-                return None
-            chosen = random.choice(self._meals)
-            return self._format_details(chosen)
+    def get_random(self) -> Dict[str, Any]:
+        """Return full details for one random recipe (one step)."""
+        meals = self._get_meals("random.php", {})
+        return self._format_details(meals[0])
 
     @staticmethod
     def _format_details(meal: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract clean recipe fields including non-empty ingredient/measure pairs."""
+        """Build recipe details with non-empty ingredient/measure pairs."""
         ingredients: List[Dict[str, str]] = []
         for idx in range(1, 21):
-            raw_ing = meal.get(f"strIngredient{idx}")
-            raw_msr = meal.get(f"strMeasure{idx}")
-            ing = raw_ing.strip() if isinstance(raw_ing, str) else ""
-            msr = raw_msr.strip() if isinstance(raw_msr, str) else ""
-            if ing:
-                ingredients.append({"ingredient": ing, "measure": msr})
-
+            ingredient = _text(meal.get(f"strIngredient{idx}"))
+            measure = _text(meal.get(f"strMeasure{idx}"))
+            if ingredient:
+                ingredients.append(
+                    {"ingredient": ingredient, "measure": measure}
+                )
         return {
-            "id": str(meal.get("idMeal", "")),
-            "name": str(meal.get("strMeal", "")),
-            "category": str(meal.get("strCategory", "")),
-            "area": str(meal.get("strArea", "")),
-            "instructions": str(meal.get("strInstructions", "")),
-            "thumbnail": str(meal.get("strMealThumb", "")),
+            "id": _text(meal.get("idMeal")),
+            "name": _text(meal.get("strMeal")),
+            "category": _text(meal.get("strCategory")),
+            "area": _text(meal.get("strArea")),
+            "instructions": _text(meal.get("strInstructions")),
+            "thumbnail": _text(meal.get("strMealThumb")),
             "ingredients": ingredients,
         }

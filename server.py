@@ -1,16 +1,35 @@
-"""Multithreaded TCP server for Recipe Discovery System (Phase 2)."""
+"""Multithreaded TCP server for Recipe Discovery System (Phase 3)."""
 
 import argparse
 import json
 import logging
+import re
 import socket
 import threading
-from typing import Any, Dict, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
-from data_source import DataSourceError, RecipeDataSource
+from data_source import (
+    ApiError,
+    DataSourceError,
+    NoResultsError,
+    RecipeDataSource,
+)
 
 END_MARKER = "\n<<END>>\n"
 MAX_BUFFER_BYTES = 65536
+
+COMMAND_PATTERN = re.compile(r"[A-Z_]{3,20}")
+ARG_PATTERNS = {
+    "CLIENT_NAME": re.compile(r"[A-Za-z0-9_.-]{1,20}"),
+    "SEARCH_NAME": re.compile(r"[A-Za-z][A-Za-z '-]{0,39}"),
+    "FILTER_CAT": re.compile(r"[A-Za-z][A-Za-z ]{0,29}"),
+    "FILTER_AREA": re.compile(r"[A-Za-z][A-Za-z ]{0,29}"),
+    "FILTER_ING": re.compile(r"[A-Za-z]{2,30}(_[A-Za-z]{2,30})*"),
+    "GET_DETAILS": re.compile(r"[0-9]{1,10}"),
+}
+NO_ARG_COMMANDS = {
+    "RANDOM", "LIST_CATEGORIES", "LIST_AREAS", "LIST_INGREDIENTS", "QUIT"
+}
 
 logger = logging.getLogger("recipe_server")
 
@@ -57,8 +76,10 @@ def send_framed_message(conn: socket.socket, payload: Dict[str, Any]) -> None:
     conn.sendall(encode_message(payload))
 
 
-def recv_framed_message(conn: socket.socket, buffer: bytearray) -> Tuple[str, bool]:
-    """Read from socket until END_MARKER is found; return (message, client_disconnected)."""
+def recv_framed_message(
+    conn: socket.socket, buffer: bytearray
+) -> Tuple[str, bool]:
+    """Read until END_MARKER is found; return (message, disconnected)."""
     marker_bytes = END_MARKER.encode("utf-8")
     while True:
         idx = buffer.find(marker_bytes)
@@ -81,9 +102,29 @@ def make_error(code: str, message: str) -> Dict[str, Any]:
     return {"status": "error", "code": code, "message": message}
 
 
-def _register_client(addr: Tuple[str, int], new_name: str, old_key: str) -> Tuple[str, str]:
-    """Register or update the client identity under clients_lock; return (safe_name, new_key)."""
-    safe_name = "".join(ch for ch in new_name if ch.isalnum() or ch in ("_", "-")) or "client"
+def validate_request(command: str, arg: str) -> Optional[Dict[str, Any]]:
+    """Check a request with regular expressions; return an error or None."""
+    if not COMMAND_PATTERN.fullmatch(command):
+        return make_error("UNKNOWN_OPTION", f"Unknown command '{command}'")
+    pattern = ARG_PATTERNS.get(command)
+    if pattern is not None:
+        if not pattern.fullmatch(arg):
+            return make_error("INVALID_INPUT", f"Invalid value for {command}")
+        return None
+    if command in NO_ARG_COMMANDS:
+        if arg:
+            return make_error("INVALID_INPUT", f"{command} takes no value")
+        return None
+    return make_error("UNKNOWN_OPTION", f"Unknown command '{command}'")
+
+
+def _register_client(
+    addr: Tuple[str, int], new_name: str, old_key: str
+) -> Tuple[str, str]:
+    """Register the client name under clients_lock; return (name, key)."""
+    safe_name = "".join(
+        ch for ch in new_name if ch.isalnum() or ch in ("_", "-", ".")
+    ) or "client"
     label = f"{safe_name}@{addr[0]}:{addr[1]}"
     with clients_lock:
         active_clients.discard(old_key)
@@ -91,23 +132,19 @@ def _register_client(addr: Tuple[str, int], new_name: str, old_key: str) -> Tupl
     return safe_name, label
 
 
-def _dispatch_query(command: str, arg: str, ds: RecipeDataSource) -> Dict[str, Any]:
+def _run_query(command: str, arg: str, ds: RecipeDataSource) -> Dict[str, Any]:
     """Execute recipe or reference commands against RecipeDataSource."""
     list_commands = {
-        "SEARCH_NAME": ("1.1", "Search query is required", lambda: ds.search_by_name(arg)),
-        "FILTER_CAT": ("1.2", "Category is required", lambda: ds.filter_by("category", arg)),
-        "FILTER_AREA": ("1.3", "Area is required", lambda: ds.filter_by("area", arg)),
-        "FILTER_ING": ("1.4", "Ingredient is required", lambda: ds.filter_by("ingredient", arg)),
+        "SEARCH_NAME": ("1.1", lambda: ds.search_by_name(arg)),
+        "FILTER_CAT": ("1.2", lambda: ds.filter_by("category", arg)),
+        "FILTER_AREA": ("1.3", lambda: ds.filter_by("area", arg)),
+        "FILTER_ING": ("1.4", lambda: ds.filter_by("ingredient", arg)),
     }
     if command in list_commands:
-        opt, missing_msg, fn = list_commands[command]
-        if not arg:
-            return make_error("INVALID_INPUT", missing_msg)
+        opt, fn = list_commands[command]
         return {"status": "ok", "type": "list", "option": opt, "data": fn()}
 
     if command == "GET_DETAILS":
-        if not arg:
-            return make_error("INVALID_ID", "Recipe ID is required")
         details = ds.get_details(arg)
         if details is None:
             return make_error("INVALID_ID", f"No recipe found for ID '{arg}'")
@@ -115,9 +152,10 @@ def _dispatch_query(command: str, arg: str, ds: RecipeDataSource) -> Dict[str, A
 
     if command == "RANDOM":
         details = ds.get_random()
-        if details is None:
-            return make_error("NO_RESULTS", "No recipes available")
-        return {"status": "ok", "type": "details", "option": "1.5", "data": details}
+        return {
+            "status": "ok", "type": "details", "option": "1.5",
+            "data": details,
+        }
 
     ref_commands = {
         "LIST_CATEGORIES": ("2.1", "categories"),
@@ -127,9 +165,29 @@ def _dispatch_query(command: str, arg: str, ds: RecipeDataSource) -> Dict[str, A
     if command in ref_commands:
         opt, key = ref_commands[command]
         refs = ds.get_reference_lists()
-        return {"status": "ok", "type": "reference", "option": opt, "data": refs[key]}
+        return {
+            "status": "ok", "type": "reference", "option": opt,
+            "data": refs[key],
+        }
 
     return make_error("UNKNOWN_OPTION", f"Unknown command '{command}'")
+
+
+def _dispatch_query(
+    command: str, arg: str, ds: RecipeDataSource
+) -> Dict[str, Any]:
+    """Run a query and turn data-layer errors into protocol errors."""
+    try:
+        return _run_query(command, arg, ds)
+    except NoResultsError:
+        log_info("No results for %s '%s'", command, arg)
+        return make_error("NO_RESULTS", "No recipes found for your request")
+    except ApiError as exc:
+        log_warning("API error for %s '%s': %s", command, arg, exc)
+        return make_error("API_ERROR", f"Recipe service problem: {exc}")
+    except DataSourceError as exc:
+        log_error("Data source error for %s: %s", command, exc)
+        return make_error("SERVER_ERROR", "Server could not read its data")
 
 
 def handle_request(
@@ -139,10 +197,11 @@ def handle_request(
     addr: Tuple[str, int],
     session_key: str,
 ) -> Tuple[Dict[str, Any], str, str, bool]:
-    """Parse and execute a client message; return (response, updated_name, updated_key, quit)."""
+    """Parse and run a client message; return (response, name, key, quit)."""
     line = raw_line.strip()
     if not line:
-        return make_error("EMPTY_REQUEST", "Empty request received"), client_name, session_key, False
+        error = make_error("EMPTY_REQUEST", "Empty request received")
+        return error, client_name, session_key, False
 
     if ":" in line:
         command, arg = [part.strip() for part in line.split(":", 1)]
@@ -150,16 +209,17 @@ def handle_request(
     else:
         command, arg = line.upper(), ""
 
+    error = validate_request(command, arg)
+    if error is not None:
+        log_warning("Rejected request from '%s': %s", client_name, line)
+        return error, client_name, session_key, False
+
     if command == "CLIENT_NAME":
-        if not arg:
-            return (
-                make_error("INVALID_INPUT", "Client name cannot be empty"),
-                client_name,
-                session_key,
-                False,
-            )
         safe_name, new_key = _register_client(addr, arg, session_key)
-        log_info("Handshake complete for client='%s' from %s:%d", safe_name, addr[0], addr[1])
+        log_info(
+            "Handshake complete for client='%s' from %s:%d",
+            safe_name, addr[0], addr[1],
+        )
         return (
             {"status": "ok", "type": "handshake", "data": {"name": safe_name}},
             safe_name,
@@ -168,7 +228,10 @@ def handle_request(
         )
 
     if command == "QUIT":
-        log_info("Client '%s' (%s:%d) requested QUIT", client_name, addr[0], addr[1])
+        log_info(
+            "Client '%s' (%s:%d) requested QUIT",
+            client_name, addr[0], addr[1],
+        )
         return (
             {"status": "ok", "type": "bye", "data": {"message": "BYE"}},
             client_name,
@@ -179,8 +242,29 @@ def handle_request(
     return _dispatch_query(command, arg, ds), client_name, session_key, False
 
 
-def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSource) -> None:
-    """Handle one client connection in its own thread until QUIT or disconnect."""
+def _safe_handle(
+    raw_msg: str,
+    ds: RecipeDataSource,
+    client_name: str,
+    addr: Tuple[str, int],
+    session_key: str,
+) -> Tuple[Dict[str, Any], str, str, bool]:
+    """Run handle_request and turn malformed data into an error reply."""
+    try:
+        return handle_request(raw_msg, ds, client_name, addr, session_key)
+    except (ValueError, KeyError, TypeError) as exc:
+        log_warning(
+            "Invalid request from '%s' (%s:%d): %s",
+            client_name, addr[0], addr[1], exc,
+        )
+        error = make_error("INVALID_INPUT", "Malformed request data")
+        return error, client_name, session_key, False
+
+
+def serve_client(
+    conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSource
+) -> None:
+    """Serve one client in its own thread until QUIT or disconnect."""
     client_name = f"{addr[0]}_{addr[1]}"
     session_key = f"{client_name}@{addr[0]}:{addr[1]}"
     buffer = bytearray()
@@ -193,29 +277,23 @@ def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSourc
         while True:
             raw_msg, disconnected = recv_framed_message(conn, buffer)
             if disconnected:
-                log_info("Client '%s' (%s:%d) disconnected", client_name, addr[0], addr[1])
+                log_info(
+                    "Client '%s' (%s:%d) disconnected",
+                    client_name, addr[0], addr[1],
+                )
                 break
 
-            try:
-                response, client_name, session_key, should_quit = handle_request(
-                    raw_msg, ds, client_name, addr, session_key
-                )
-            except (ValueError, KeyError, TypeError) as exc:
-                log_warning(
-                    "Invalid request from '%s' (%s:%d): %s",
-                    client_name,
-                    addr[0],
-                    addr[1],
-                    exc,
-                )
-                response = make_error("INVALID_INPUT", "Malformed request data")
-                should_quit = False
-
+            response, client_name, session_key, should_quit = _safe_handle(
+                raw_msg, ds, client_name, addr, session_key
+            )
             send_framed_message(conn, response)
             if should_quit:
                 break
     except (ConnectionResetError, BrokenPipeError, OSError) as exc:
-        log_warning("Socket error for '%s' (%s:%d): %s", client_name, addr[0], addr[1], exc)
+        log_warning(
+            "Socket error for '%s' (%s:%d): %s",
+            client_name, addr[0], addr[1], exc,
+        )
     finally:
         with clients_lock:
             active_clients.discard(session_key)
@@ -223,15 +301,28 @@ def serve_client(conn: socket.socket, addr: Tuple[str, int], ds: RecipeDataSourc
             conn.close()
         except OSError:
             pass
-        log_info("Closed socket for '%s' (%s:%d)", client_name, addr[0], addr[1])
+        log_info(
+            "Closed socket for '%s' (%s:%d)", client_name, addr[0], addr[1]
+        )
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for the multithreaded TCP server."""
-    parser = argparse.ArgumentParser(description="Phase 2 Recipe Discovery TCP Server")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host IP to bind (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, required=True, help="TCP port number to listen on")
-    parser.add_argument("--data-dir", type=str, default="sample_data", help="Sample JSON directory")
+    parser = argparse.ArgumentParser(
+        description="Recipe Discovery TCP Server"
+    )
+    parser.add_argument(
+        "--host", type=str, default="0.0.0.0",
+        help="Host IP to bind (default: 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port", type=int, required=True,
+        help="TCP port number to listen on",
+    )
+    parser.add_argument(
+        "--group-id", type=str, default="03",
+        help="Group ID used in reference_<group_ID>.json",
+    )
     return parser.parse_args()
 
 
@@ -241,7 +332,8 @@ def main() -> None:
     args = parse_args()
 
     try:
-        data_source = RecipeDataSource(data_dir=args.data_dir)
+        log_info("Fetching reference lists from TheMealDB...")
+        data_source = RecipeDataSource(group_id=args.group_id)
     except DataSourceError as exc:
         log_error("Failed to initialize data source: %s", exc)
         return
