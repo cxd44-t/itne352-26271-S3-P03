@@ -1,25 +1,25 @@
 # Team
 - **Team Members:** Tamer Alhaj, Omar Alhanafi
-- **GitHub Usernames:** cxdr44-t, omarr-ahmed
+- **GitHub Usernames:** cxd44-t, omarr-ahmed
 
 # Overview
-This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client. In Phase 2, the system serves recipe and reference queries from local JSON datasets (`meals.json` and `reference.json`) with one thread per client, `threading.Lock` synchronization, thread-aware logging, and per-client JSON output files.
+This project implements a multithreaded Recipe Discovery System featuring a Python TCP server and command-line client. In Phase 3, the system serves recipe queries from the live TheMealDB API and reference lists from `reference_<group_ID>.json` (fetched once at startup), with one thread per client, `threading.Lock` synchronization, thread-aware logging, and per-client JSON output files.
 
 # How to Run
 Run all components from a terminal (CMD, PowerShell, or bash) with command-line arguments rather than the VS Code Run button or double-clicking files. Never hard-code `localhost` in the final version.
 
 ### Requirements
-- Python 3 standard library (`argparse`, `json`, `logging`, `os`, `random`, `socket`, `sys`, `threading`, `typing`).
-- Sample data directory (`sample_data/`) containing `meals.json` and `reference.json`.
+- Python 3 standard library (`argparse`, `json`, `logging`, `os`, `re`, `socket`, `sys`, `threading`, `typing`).
+- `requests` (install with `pip install -r requirements.txt`).
 
 ### Start the Server
 ```bash
-python server.py --host 0.0.0.0 --port 12000 --data-dir sample_data
+python server.py --host 0.0.0.0 --port 12000 --group-id 03
 ```
 
 ### Start the Client
 ```bash
-python client.py --host <server_IP> --port 12000 --name alice --group-id 01
+python client.py --host <server_IP> --port 12000 --name alice --group-id 03
 ```
 
 # Protocol Design
@@ -49,9 +49,13 @@ For options 1.1–1.4, the server first returns up to 15 matching items (ID, nam
 Errors are returned as framed JSON objects (`{"status": "error", "code": "<code>", "message": "<details>"}`) using these codes:
 - `UNKNOWN_OPTION` — Unrecognized command or invalid menu selection.
 - `INVALID_ID` — Missing recipe ID or no matching recipe found for `GET_DETAILS`.
-- `INVALID_INPUT` — Empty client name, missing query/filter argument, or malformed request data.
+- `INVALID_INPUT` — Input fails the regex check (e.g. empty name, non-numeric ID, ingredient with more than one word) or malformed request data.
 - `EMPTY_REQUEST` — Blank command received.
-- `NO_RESULTS` — Requested dataset has no records available (e.g., empty meal list on `RANDOM`).
+- `NO_RESULTS` — TheMealDB returned no results (`meals` is null).
+- `API_ERROR` — TheMealDB timeout, connection problem, or HTTP error.
+- `SERVER_ERROR` — The server cannot read its reference file.
+
+**List-Fields Decision:** List responses contain only `id`, `name`, and `thumbnail` for at most 15 recipes; full details are sent only after the user selects one recipe.
 
 ## 4. Diagrams
 
@@ -117,13 +121,16 @@ flowchart TD
 - Quit & clean disconnect: Done
 - One thread per client & `threading.Lock` synchronization: Done
 - Per-client JSON output files (`<client_name>_<option>_<group_ID>.json`): Done
+- Live TheMealDB data and reference file `reference_<group_ID>.json`: Done
+- API error handling (timeout, HTTP error, no results): Done
+- Regex validation on client and server: Done
 
 # Shared State and Locks
 
 | Shared Item | Why It Is Shared | Lock Protecting It |
 |---|---|---|
 | `active_clients` (`set` of active client sessions) in `server.py` | Accessed and mutated concurrently by multiple client handler threads on connect, handshake, disconnect, and `QUIT` | `clients_lock` (`threading.Lock`) |
-| `RecipeDataSource` internal state (`_meals`, `_categories`, `_areas`, `_ingredients`) in `data_source.py` | Read concurrently across multiple client threads serving searches, filters, random picks, details, and reference lists | `RecipeDataSource._lock` (`threading.Lock`) |
+| `reference_<group_ID>.json` file in `data_source.py` | Written once at startup and read concurrently by client threads serving reference lists | `RecipeDataSource._lock` (`threading.Lock`) |
 | Server logging stream in `server.py` | Written concurrently by the main accept thread and per-client worker threads | `log_lock` (`threading.Lock`) |
 
 # Two-Machine Test
@@ -131,7 +138,18 @@ flowchart TD
 - **Network Mode:** Bridged or NAT port-forwarded / Host-only network mode; firewall rules checked so TCP traffic reaches the server port.
 - **Capture & Problems Solved:** Packet/connection verification notes and any firewall or routing issues resolved during testing.
 
+# Additional Work
+None.
+
+# Contributions and AI Use
+| Member | Work |
+|---|---|
+| Tamer Alhaj | Protocol design, diagrams, `server.py`, `client.py` |
+| Omar Alhanafi | `data_source.py`, Phase 3 changes, README |
+
+
 # Version History
 - `phase-0` (v0): Initial protocol design and diagrams in `README.md`.
 - `phase-1` (v1): Single-threaded TCP server, CLI client, and sample `data_source.py` layer.
 - `phase-2` (v2): Multithreaded server (one thread per client), `threading.Lock` synchronization, thread names and client addresses in logs, and per-client JSON output files.
+- `phase-3` (v3): Live TheMealDB data, reference file, API error handling, and regex validation.
