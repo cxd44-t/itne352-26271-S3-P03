@@ -134,9 +134,13 @@ flowchart TD
 | Server logging stream in `server.py` | Written concurrently by the main accept thread and per-client worker threads | `log_lock` (`threading.Lock`) |
 
 # Two-Machine Test
-- **Host IP & Guest IP:** To be filled after running across host OS and guest VM (or two machines) with `--host` and `--port`.
-- **Network Mode:** Bridged or NAT port-forwarded / Host-only network mode; firewall rules checked so TCP traffic reaches the server port.
-- **Capture & Problems Solved:** Packet/connection verification notes and any firewall or routing issues resolved during testing.
+- **Server machine:** Windows laptop, Wi-Fi IP `192.168.100.12`, started with `python server.py --host 0.0.0.0 --port 12000 --group-id 03`.
+- **Client:** Connected to `192.168.100.12:12000` (the real Wi-Fi IP, not `localhost`). Search, details, random, and quit worked, and the server log showed the connection from `192.168.100.12`.
+- **Network Mode:** Wi-Fi (same network).
+- **Second machine:** Not tested yet. The client will run on a second machine at the demo.
+- **Problems Solved:** None so far.
+
+![Server log](capture.png)
 
 # Additional Work
 None.
@@ -147,6 +151,8 @@ None.
 | Tamer Alhaj | Protocol design, diagrams, `server.py`, `client.py` |
 | Omar Alhanafi | `data_source.py`, Phase 3 changes, README |
 
+| Phase | Tool | Used for | What we took | What we checked |
+|---|---|---|---|---|
 
 # Version History
 - `phase-0` (v0): Initial protocol design and diagrams in `README.md`.
