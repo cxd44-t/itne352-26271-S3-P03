@@ -1,0 +1,11 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Files our program creates (never commit)
+reference_*.json
+*_[12].[0-9]_*.json
+
+# Project description PDF and editor settings
+ITNE_352*.pdf
+.vscode/
