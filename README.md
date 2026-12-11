@@ -144,8 +144,9 @@ flowchart TD
 
 # Additional Work
 None.
-
+--
 # Contributions and AI Use
+
 | Member | Work |
 |---|---|
 | Tamer Alhaj | Protocol design, diagrams, `server.py`, `client.py` |
@@ -153,7 +154,12 @@ None.
 
 | Phase | Tool | Used for | What we took | What we checked |
 |---|---|---|---|---|
+| Phase 0–1 | ChatGPT | Understanding TCP client-server communication, message framing, and protocol design | Explanations and suggestions for improving the protocol structure | Verified the protocol design against the project requirements |
+| Phase 1–2 | ChatGPT | Understanding Python threading, synchronization, and socket handling | Conceptual guidance and debugging suggestions | Tested concurrent client connections and verified synchronization |
+| Phase 2–3 | ChatGPT | Understanding API integration, JSON handling, and error handling | Explanations and troubleshooting suggestions | Tested API responses, error handling, and recipe retrieval |
+| Phase 0–3 | ChatGPT | Documentation and README preparation | Suggestions for documentation structure, formatting, and diagrams | Reviewed all documentation against the actual project implementation |
 
+**AI Usage Statement:** AI tools were used as supplementary learning, troubleshooting, and documentation resources throughout development. All suggestions were reviewed by the team, and implementation decisions and final testing were performed by the team members.
 # Version History
 - `phase-0` (v0): Initial protocol design and diagrams in `README.md`.
 - `phase-1` (v1): Single-threaded TCP server, CLI client, and sample `data_source.py` layer.
